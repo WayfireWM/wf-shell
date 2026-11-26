@@ -27,6 +27,13 @@ class WayfireVolume : public WayfireWidget
     GDataInputStream *playback_stream = nullptr;
     GCancellable *playback_cancellable = nullptr;
 
+    Gtk::Popover volume_tooltip;
+    Gtk::Label volume_tooltip_label;
+    sigc::connection tooltip_delay;
+
+    WfOption<std::string> panel_position{"panel/position"};
+
+    WfOption<bool> popup_on_change{"panel/volume_popup_on_change"};
     WfOption<double> timeout{"panel/volume_display_timeout"};
     WfOption<double> scroll_sensitivity{"panel/volume_scroll_sensitivity"};
     WfOption<std::string> right_click_command{"panel/volume_right_click_command"};
