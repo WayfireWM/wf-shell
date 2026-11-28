@@ -38,7 +38,7 @@ std::string WayfireShellApp::get_css_config_dir()
 {
     if (cmdline_css.has_value())
     {
-        return cmdline_config.value();
+        return cmdline_css.value();
     }
 
     std::string config_dir;
