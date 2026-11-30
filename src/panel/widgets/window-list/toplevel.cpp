@@ -2,6 +2,10 @@
 #include <gtkmm.h>
 #include <gdkmm/dmabuftexturebuilder.h>
 #include <gdkmm/texturedownloader.h>
+#include <algorithm>
+#include <cstring>
+#include <drm_fourcc.h>
+#include <gdkmm/dmabufformats.h>
 
 #include <gdkmm/seat.h>
 #include <gdk/wayland/gdkwayland.h>
@@ -43,15 +47,43 @@ static void session_handle_dmabuf_device(void*,
 static void session_handle_dmabuf_format(void *data,
     struct ext_image_copy_capture_session_v1*,
     uint32_t format,
-    struct wl_array*)
+    struct wl_array *modifiers)
 {
     TooltipMedia *toplevel = (TooltipMedia*)data;
-    toplevel->current_buffer_format = format;
+
+    if (!modifiers || (modifiers->size % sizeof(uint64_t) != 0))
+    {
+        return;
+    }
+
+    auto& values = toplevel->pending_dmabuf_formats[format];
+
+    size_t count  = modifiers->size / sizeof(uint64_t);
+    size_t offset = values.size();
+
+    values.resize(offset + count);
+
+    if (count)
+    {
+        std::memcpy(values.data() + offset,
+            modifiers->data, modifiers->size);
+    }
 }
 
 static void session_handle_done(void *data,
     struct ext_image_copy_capture_session_v1*)
-{}
+{
+    TooltipMedia *toplevel = (TooltipMedia*)data;
+
+    if (toplevel->dmabuf_formats != toplevel->pending_dmabuf_formats)
+    {
+        toplevel->dmabuf_formats_changed = true;
+    }
+
+    toplevel->dmabuf_formats.swap(toplevel->pending_dmabuf_formats);
+    toplevel->pending_dmabuf_formats.clear();
+    toplevel->constraints_received = true;
+}
 
 static void session_handle_stopped(void*,
     struct ext_image_copy_capture_session_v1 *session)
@@ -195,26 +227,80 @@ static void release_capture_buffer(TooltipMedia *tooltip_media)
 
 static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMedia *tooltip_media)
 {
-    auto format = (tooltip_media->current_buffer_format == WL_SHM_FORMAT_XRGB8888) ?
-        GBM_FORMAT_XRGB8888 : GBM_FORMAT_ARGB8888;
-
     release_capture_buffer(tooltip_media);
+
+    auto display = Gdk::Display::get_default();
+
+    if (!display || !tooltip_media->window_list->dmabuf_device)
+    {
+        return;
+    }
+
+    auto gtk_formats = display->get_dmabuf_formats();
+
+    if (!gtk_formats)
+    {
+        return;
+    }
 
     auto w = width;
     auto h = height;
 
-    const uint64_t modifier = 0; // DRM_FORMAT_MOD_LINEAR
-    tooltip_media->bo = gbm_bo_create_with_modifiers(tooltip_media->window_list->dmabuf_device, w, h,
-        format, &modifier, 1);
-    if (tooltip_media->bo == NULL)
+    for (uint32_t format : {GBM_FORMAT_XRGB8888, GBM_FORMAT_ARGB8888})
     {
-        tooltip_media->bo = gbm_bo_create(tooltip_media->window_list->dmabuf_device, w, h,
-            format, GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING);
+        auto it = tooltip_media->dmabuf_formats.find(format);
+
+        if (it == tooltip_media->dmabuf_formats.end())
+        {
+            continue;
+        }
+
+        std::vector<uint64_t> modifiers;
+
+        for (uint64_t modifier : it->second)
+        {
+            if ((modifier != DRM_FORMAT_MOD_INVALID) &&
+                gtk_formats->contains(format, modifier))
+            {
+                modifiers.push_back(modifier);
+            }
+        }
+
+        if (modifiers.empty())
+        {
+            continue;
+        }
+
+        auto bo = gbm_bo_create_with_modifiers2(
+            tooltip_media->window_list->dmabuf_device,
+            w, h, format,
+            modifiers.data(),
+            modifiers.size(),
+            GBM_BO_USE_RENDERING);
+
+        if (!bo)
+        {
+            continue;
+        }
+
+        uint64_t modifier = gbm_bo_get_modifier(bo);
+
+        if ((gbm_bo_get_plane_count(bo) != 1) ||
+            (std::find(modifiers.begin(), modifiers.end(),
+                modifier) == modifiers.end()))
+        {
+            gbm_bo_destroy(bo);
+            continue;
+        }
+
+        tooltip_media->bo = bo;
+        break;
     }
 
-    if (tooltip_media->bo == NULL)
+    if (!tooltip_media->bo)
     {
-        perror("failed to create gbm bo");
+        std::cerr << "Failed to allocate compatible DMA-BUF" <<
+            std::endl;
         return;
     }
 
@@ -232,6 +318,7 @@ static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMe
     tooltip_media->height = gbm_bo_get_height(tooltip_media->bo);
     tooltip_media->stride = gbm_bo_get_stride(tooltip_media->bo);
 
+    auto format  = gbm_bo_get_format(tooltip_media->bo);
     uint64_t mod = gbm_bo_get_modifier(tooltip_media->bo);
 
     auto params = zwp_linux_dmabuf_v1_create_params(
@@ -262,18 +349,16 @@ static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMe
 
 void TooltipMedia::request_next_frame()
 {
-    if ((current_buffer_width <= 0) || (current_buffer_height <= 0))
+    if (!constraints_received ||
+        !current_buffer_width || !current_buffer_height ||
+        !recording_session)
     {
         return;
     }
 
-    if (!recording_session)
-    {
-        return;
-    }
-
-    bool dirty = (width != current_buffer_width) || (height != current_buffer_height) ||
-        !buffer;
+    bool dirty = (width != current_buffer_width) ||
+        (height != current_buffer_height) ||
+        !buffer || dmabuf_formats_changed;
 
     if (frame)
     {
@@ -287,6 +372,7 @@ void TooltipMedia::request_next_frame()
     if (dirty)
     {
         frame_handle_linux_dmabuf(width, height, this);
+        dmabuf_formats_changed = false;
     }
 
     if (!buffer)

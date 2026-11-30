@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+#include <vector>
 #include <gbm.h>
 #include <xf86drm.h>
 #include <memory>
@@ -38,7 +40,11 @@ class TooltipMedia : public Gtk::Picture
     ext_image_copy_capture_session_v1 *recording_session = NULL;
     sigc::connection timer_connection;
     bool timer_continue = true;
-    uint32_t current_buffer_format = GBM_FORMAT_ARGB8888;
+    std::map<uint32_t, std::vector<uint64_t>> dmabuf_formats;
+    std::map<uint32_t, std::vector<uint64_t>> pending_dmabuf_formats;
+
+    bool constraints_received = false;
+    bool dmabuf_formats_changed = false;
     uint32_t current_buffer_width = 0, width = -1;
     uint32_t current_buffer_height = 0, height = -1;
     uint32_t stride;
