@@ -160,14 +160,18 @@ static const struct ext_image_copy_capture_frame_v1_listener frame_listener = {
     .failed = frame_handle_failed,
 };
 
-static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMedia *tooltip_media)
+static void release_capture_buffer(TooltipMedia *tooltip_media)
 {
-    auto format = (tooltip_media->current_buffer_format == WL_SHM_FORMAT_XRGB8888) ?
-        GBM_FORMAT_XRGB8888 : GBM_FORMAT_ARGB8888;
+    if (tooltip_media->buffer)
+    {
+        wl_buffer_destroy(tooltip_media->buffer);
+        tooltip_media->buffer = nullptr;
+    }
 
-    if (tooltip_media->gbm_bo_fd > 0)
+    if (tooltip_media->gbm_bo_fd >= 0)
     {
         close(tooltip_media->gbm_bo_fd);
+        tooltip_media->gbm_bo_fd = -1;
     }
 
     if (tooltip_media->bo)
@@ -175,17 +179,14 @@ static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMe
         gbm_bo_destroy(tooltip_media->bo);
         tooltip_media->bo = nullptr;
     }
+}
 
-    if (tooltip_media->buffer)
-    {
-        wl_buffer_destroy(tooltip_media->buffer);
-        tooltip_media->buffer = nullptr;
-    }
+static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMedia *tooltip_media)
+{
+    auto format = (tooltip_media->current_buffer_format == WL_SHM_FORMAT_XRGB8888) ?
+        GBM_FORMAT_XRGB8888 : GBM_FORMAT_ARGB8888;
 
-    if (tooltip_media->params)
-    {
-        zwp_linux_buffer_params_v1_destroy(tooltip_media->params);
-    }
+    release_capture_buffer(tooltip_media);
 
     auto w = width;
     auto h = height;
@@ -205,21 +206,46 @@ static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMe
         return;
     }
 
+    tooltip_media->gbm_bo_fd = gbm_bo_get_fd(tooltip_media->bo);
+
+    if (tooltip_media->gbm_bo_fd < 0)
+    {
+        perror("Failed to export DMA-BUF");
+        gbm_bo_destroy(tooltip_media->bo);
+        tooltip_media->bo = nullptr;
+        return;
+    }
+
     tooltip_media->width  = gbm_bo_get_width(tooltip_media->bo);
     tooltip_media->height = gbm_bo_get_height(tooltip_media->bo);
     tooltip_media->stride = gbm_bo_get_stride(tooltip_media->bo);
-    tooltip_media->params = zwp_linux_dmabuf_v1_create_params(tooltip_media->window_list->dmabuf);
-
-    tooltip_media->gbm_bo_fd = gbm_bo_get_fd(tooltip_media->bo);
 
     uint64_t mod = gbm_bo_get_modifier(tooltip_media->bo);
-    zwp_linux_buffer_params_v1_add(tooltip_media->params,
+
+    auto params = zwp_linux_dmabuf_v1_create_params(
+        tooltip_media->window_list->dmabuf);
+
+    if (!params)
+    {
+        release_capture_buffer(tooltip_media);
+        return;
+    }
+
+    zwp_linux_buffer_params_v1_add(params,
         tooltip_media->gbm_bo_fd, 0,
         gbm_bo_get_offset(tooltip_media->bo, 0),
-        gbm_bo_get_stride(tooltip_media->bo),
+        tooltip_media->stride,
         mod >> 32, mod & 0xffffffff);
 
-    tooltip_media->buffer = zwp_linux_buffer_params_v1_create_immed(tooltip_media->params, w, h, format, 0);
+    tooltip_media->buffer = zwp_linux_buffer_params_v1_create_immed(
+        params, w, h, format, 0);
+
+    zwp_linux_buffer_params_v1_destroy(params);
+
+    if (!tooltip_media->buffer)
+    {
+        release_capture_buffer(tooltip_media);
+    }
 }
 
 void TooltipMedia::request_next_frame()
@@ -237,6 +263,12 @@ void TooltipMedia::request_next_frame()
     bool dirty = (width != current_buffer_width) || (height != current_buffer_height) ||
         !buffer;
 
+    if (frame)
+    {
+        ext_image_copy_capture_frame_v1_destroy(frame);
+        frame = nullptr;
+    }
+
     width  = current_buffer_width;
     height = current_buffer_height;
 
@@ -248,11 +280,6 @@ void TooltipMedia::request_next_frame()
     if (!buffer)
     {
         return;
-    }
-
-    if (frame)
-    {
-        ext_image_copy_capture_frame_v1_destroy(frame);
     }
 
     frame = ext_image_copy_capture_session_v1_create_frame(recording_session);
@@ -315,25 +342,7 @@ TooltipMedia::~TooltipMedia()
         ext_image_copy_capture_session_v1_destroy(recording_session);
     }
 
-    if (this->buffer)
-    {
-        wl_buffer_destroy(this->buffer);
-    }
-
-    if (this->params)
-    {
-        zwp_linux_buffer_params_v1_destroy(this->params);
-    }
-
-    if (this->gbm_bo_fd > 0)
-    {
-        close(this->gbm_bo_fd);
-    }
-
-    if (this->bo)
-    {
-        gbm_bo_destroy(this->bo);
-    }
+    release_capture_buffer(this);
 }
 
 class WayfireToplevel::impl

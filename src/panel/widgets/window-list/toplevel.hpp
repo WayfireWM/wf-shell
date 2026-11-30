@@ -45,7 +45,6 @@ class TooltipMedia : public Gtk::Picture
 
     gbm_bo *bo = nullptr;
     int gbm_bo_fd = -1;
-    zwp_linux_buffer_params_v1 *params = nullptr;
 
     TooltipMedia(WayfireWindowList *window_list, ext_foreign_toplevel_handle_v1 *ext_handle);
     ~TooltipMedia();
