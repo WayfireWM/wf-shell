@@ -165,6 +165,13 @@ DdcaSurveillor::DdcaSurveillor()
     // ddcutil watcher threads have a tendency to segfault, so we use the gdk monitors
     // this means we can’t tweak parameters and we have to entirely re-scan the displays
 
+    show_err("ddcutil initialisation failed, certain monitors may be not detected", ddca_init2(
+        "",
+        DDCA_SYSLOG_ERROR,
+        DDCA_INIT_OPTIONS_NONE,
+        NULL
+    ));
+
     mon_ch_sig = WayfirePanelApp::get().signal_monitor_list_changed().connect([=] ()
     {
         std::cout << "Monitors changed" << std::endl;
