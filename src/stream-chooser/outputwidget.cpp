@@ -4,6 +4,7 @@
 #include "outputwidget.hpp"
 #include "gdk/wayland/gdkwayland.h"
 #include "stream-chooser.hpp"
+#include "preview-texture.hpp"
 
 /* Copy Capture Callbacks */
 
@@ -133,14 +134,9 @@ static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, WayfireCh
     auto w = width;
     auto h = height;
 
-    const uint64_t modifier = 0; // DRM_FORMAT_MOD_LINEAR
-    buffer->bo = gbm_bo_create_with_modifiers(WayfireStreamChooserApp::getInstance().gbm_device_ptr, w, h,
-        format, &modifier, 1);
-    if (buffer->bo == NULL)
-    {
-        buffer->bo = gbm_bo_create(WayfireStreamChooserApp::getInstance().gbm_device_ptr, w, h,
-            format, GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING);
-    }
+    buffer->bo = gbm_bo_create(
+        WayfireStreamChooserApp::getInstance().gbm_device_ptr, w, h,
+        format, GBM_BO_USE_RENDERING);
 
     if (buffer->bo == NULL)
     {
@@ -378,44 +374,15 @@ void WayfireChooserOutput::frame_request()
 
 void WayfireChooserOutput::buffer_ready()
 {
-    if ((buffer == nullptr) || (buffer->buffer == nullptr))
+    if (!buffer || !buffer->buffer || !buffer->bo)
     {
-        printf("%s buffer null\n", __func__);
-
         return;
     }
 
-    uint32_t stride = 0;
-    void *map_data  = NULL;
-    void *data = gbm_bo_map(buffer->bo, 0, 0, buffer->width, buffer->height,
-        GBM_BO_TRANSFER_READ, &stride, &map_data);
-    if (!data)
+    auto texture = create_preview_texture(buffer->bo, contents);
+
+    if (texture)
     {
-        perror("failed to map bo");
-        return;
+        contents.set_paintable(texture);
     }
-
-    /* buffer->data is now valid */
-    std::shared_ptr<Glib::Bytes> bytes = 0;
-    size_t size = stride * buffer->height;
-    bytes = Glib::Bytes::create((unsigned char*)data, size);
-
-    if (!bytes)
-    {
-        gbm_bo_unmap(buffer->bo, map_data);
-        return;
-    }
-
-    auto builder = Gdk::MemoryTextureBuilder::create();
-    builder->set_bytes(bytes);
-    builder->set_width(buffer->width);
-    builder->set_height(buffer->height);
-    builder->set_stride(stride);
-    builder->set_format(Gdk::MemoryFormat::B8G8R8A8);
-
-    auto texture = builder->build();
-
-    contents.set_paintable(texture);
-
-    gbm_bo_unmap(buffer->bo, map_data);
 }
