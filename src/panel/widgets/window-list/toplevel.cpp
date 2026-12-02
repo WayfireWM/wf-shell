@@ -1,5 +1,11 @@
 #include <iostream>
 #include <gtkmm.h>
+#include <gdkmm/dmabuftexturebuilder.h>
+#include <gdkmm/texturedownloader.h>
+#include <gsk/gsk.h>
+#include <algorithm>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <gdkmm/seat.h>
 #include <gdk/wayland/gdkwayland.h>
@@ -93,30 +99,97 @@ static void frame_handle_ready(void *data,
         return;
     }
 
-    uint32_t stride  = 0;
-    void *map_data   = NULL;
-    void *pixel_data = gbm_bo_map(tooltip_media->bo, 0, 0, tooltip_media->width, tooltip_media->height,
-        GBM_BO_TRANSFER_READ, &stride, &map_data);
-    if (!pixel_data)
+    if (!tooltip_media->width || !tooltip_media->height)
     {
-        perror("failed to map bo");
         return;
     }
 
-    /* Scale */
-    auto pixbuf = Gdk::Pixbuf::create_from_data(
-        (const guint8*)pixel_data,
-        Gdk::Colorspace::RGB,
-        true,
-        8,
-        tooltip_media->width,
-        tooltip_media->height,
-        stride);
-
-    gbm_bo_unmap(tooltip_media->bo, map_data);
-
     uint32_t w = 500;
-    uint32_t h = tooltip_media->height * (500.0f / tooltip_media->width);
+    uint32_t h = std::max(1u,
+        static_cast<uint32_t>(tooltip_media->height *
+            (500.0f / tooltip_media->width)));
+    Glib::RefPtr<Gdk::Pixbuf> pixbuf;
+
+    try {
+        auto builder = Gdk::DmabufTextureBuilder::create();
+        builder->set_display(Gdk::Display::get_default());
+        builder->set_width(tooltip_media->width);
+        builder->set_height(tooltip_media->height);
+        builder->set_fourcc(gbm_bo_get_format(tooltip_media->bo));
+        builder->set_modifier(gbm_bo_get_modifier(tooltip_media->bo));
+        builder->set_n_planes(1);
+        // Keep the DMA-BUF fd open for the lifetime of the imported texture.
+        int texture_fd = fcntl(tooltip_media->gbm_bo_fd, F_DUPFD_CLOEXEC, 3);
+        if (texture_fd < 0)
+        {
+            return;
+        }
+
+        builder->set_fd(0, texture_fd);
+        builder->set_offset(0, gbm_bo_get_offset(tooltip_media->bo, 0));
+        builder->set_stride(0, gbm_bo_get_stride(tooltip_media->bo));
+
+        GError *error    = nullptr;
+        auto raw_texture = gdk_dmabuf_texture_builder_build(
+            builder->gobj(),
+            [] (gpointer data)
+        {
+            close(GPOINTER_TO_INT(data));
+        },
+            GINT_TO_POINTER(texture_fd), &error);
+
+        if (!raw_texture)
+        {
+            close(texture_fd);
+            if (error)
+            {
+                std::cerr << "Failed to import preview DMA-BUF: " <<
+                    error->message << std::endl;
+                g_clear_error(&error);
+            }
+
+            return;
+        }
+
+        auto captured_texture = Glib::wrap(raw_texture, false);
+        auto native   = gtk_widget_get_native(GTK_WIDGET(tooltip_media->gobj()));
+        auto renderer = native ? gtk_native_get_renderer(native) : nullptr;
+
+        if (renderer && gsk_renderer_is_realized(renderer) &&
+            !GSK_IS_CAIRO_RENDERER(renderer))
+        {
+            graphene_rect_t bounds;
+            graphene_rect_init(&bounds, 0, 0, w, h);
+
+            auto node = gsk_texture_scale_node_new(
+                captured_texture->gobj(), &bounds,
+                GSK_SCALING_FILTER_TRILINEAR);
+
+            auto preview = gsk_renderer_render_texture(
+                renderer, node, &bounds);
+
+            gsk_render_node_unref(node);
+
+            if (preview)
+            {
+                tooltip_media->set_paintable(Glib::wrap(preview, false));
+                return;
+            }
+        }
+
+        pixbuf = Gdk::Pixbuf::create(
+            Gdk::Colorspace::RGB, true, 8,
+            tooltip_media->width, tooltip_media->height);
+
+        Gdk::TextureDownloader downloader(captured_texture);
+        downloader.set_format(Gdk::MemoryFormat::R8G8B8A8);
+        downloader.download_into(pixbuf->get_pixels(),
+            pixbuf->get_rowstride());
+    } catch (const Glib::Error& error)
+    {
+        std::cerr << error.what() << std::endl;
+        return;
+    }
 
     auto scaled_pixbuf = pixbuf->scale_simple(
         w, h, Gdk::InterpType::BILINEAR);
@@ -125,10 +198,9 @@ static void frame_handle_ready(void *data,
     h = scaled_pixbuf->get_height();
     uint32_t s = scaled_pixbuf->get_rowstride();
 
-    /* Swap red and blue channels */
-    size_t size = s * h;
-    pixel_data = scaled_pixbuf->get_pixels();
-    std::shared_ptr<Glib::Bytes> bytes = Glib::Bytes::create((unsigned char*)pixel_data, size);
+    auto bytes = Glib::Bytes::create(
+        scaled_pixbuf->get_pixels(),
+        scaled_pixbuf->get_byte_length());
 
     if (!bytes)
     {
@@ -140,7 +212,7 @@ static void frame_handle_ready(void *data,
     builder->set_width(w);
     builder->set_height(h);
     builder->set_stride(s);
-    builder->set_format(Gdk::MemoryFormat::B8G8R8A8);
+    builder->set_format(Gdk::MemoryFormat::R8G8B8A8);
 
     auto texture = builder->build();
 
@@ -190,14 +262,9 @@ static void frame_handle_linux_dmabuf(uint32_t width, uint32_t height, TooltipMe
     auto w = width;
     auto h = height;
 
-    const uint64_t modifier = 0; // DRM_FORMAT_MOD_LINEAR
-    tooltip_media->bo = gbm_bo_create_with_modifiers(tooltip_media->window_list->dmabuf_device, w, h,
-        format, &modifier, 1);
-    if (tooltip_media->bo == NULL)
-    {
-        tooltip_media->bo = gbm_bo_create(tooltip_media->window_list->dmabuf_device, w, h,
-            format, GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING);
-    }
+    tooltip_media->bo = gbm_bo_create(
+        tooltip_media->window_list->dmabuf_device, w, h,
+        format, GBM_BO_USE_RENDERING);
 
     if (tooltip_media->bo == NULL)
     {
