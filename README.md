@@ -41,6 +41,7 @@ Certain features are optionally built :
 - panel/locker pulseaudio volume widgets, built if libpulse is found
 - live previews for window-list widget, built if gbm and libdrm are found
 - panel/locker weather widgets, built only if specified
+  and an MPRIS-compatible media player.
 
 For the following distributions, these are the names of the packages you will need :
 

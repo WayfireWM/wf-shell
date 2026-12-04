@@ -1,15 +1,29 @@
 #include <gtkmm.h>
 #include <glibmm.h>
 #include <glibmm/spawn.h>
+#include <algorithm>
+#include <gtkmm/stringlist.h>
 
 #include "volume.hpp"
+#include "mpris.hpp"
 #include "icon-select.hpp"
 #include "wf-popover.hpp"
 
 #define ICON(volume) icon_from_range(volume_icons, volume)
 
+void WayfireVolume::update_mute_button()
+{
+    const bool muted = gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream);
+    mute_button.set_sensitive(gvc_stream != nullptr);
+    mute_button.set_icon_name(muted ?
+        "audio-volume-muted-symbolic" : "audio-volume-high-symbolic");
+    mute_button.set_tooltip_text(muted ? "Unmute" : "Mute");
+}
+
 void WayfireVolume::update_icon()
 {
+    update_mute_button();
+
     if (gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream))
     {
         main_image.set_from_icon_name(ICON(0)); // mute
@@ -82,6 +96,7 @@ void WayfireVolume::on_default_sink_changed()
     gvc_stream = gvc_mixer_control_get_default_sink(gvc_control);
     if (!gvc_stream)
     {
+        update_mute_button();
         printf("GVC: Failed to get default sink\n");
         return;
     }
@@ -114,6 +129,245 @@ void WayfireVolume::on_volume_value_changed()
 {
     /* User manually changed volume */
     set_volume(volume_scale.get_target_value());
+}
+
+void WayfireVolume::toggle_mute()
+{
+    if (!gvc_stream)
+    {
+        return;
+    }
+
+    bool muted = !gvc_mixer_stream_get_is_muted(gvc_stream);
+    gvc_mixer_stream_change_is_muted(gvc_stream, muted);
+    gvc_mixer_stream_push_volume(gvc_stream);
+}
+
+void WayfireVolume::start_playback_monitor()
+{
+    if (!mpris_backend)
+    {
+        mpris_backend    = MprisBackend::acquire();
+        playback_changed = mpris_backend->signal_players_changed().connect(
+            [this] ()
+        {
+            refresh_playback_players();
+        });
+    }
+
+    refresh_playback_players();
+}
+
+void WayfireVolume::refresh_playback_players()
+{
+    std::vector<std::string> players;
+    std::string preferred;
+    if (mpris_backend)
+    {
+        preferred = mpris_backend->get_active_player();
+        for (const auto& [player, status] : mpris_backend->get_players())
+        {
+            players.push_back(player);
+            if (preferred.empty() && (status == "Playing"))
+            {
+                preferred = player;
+            }
+        }
+    }
+
+    set_playback_players(players, preferred);
+}
+
+void WayfireVolume::set_playback_players(
+    const std::vector<std::string>& players,
+    const std::string& preferred)
+{
+    media_controls.set_visible(mpris_backend != nullptr);
+    if (players == playback_players)
+    {
+        follow_playback_status();
+        return;
+    }
+
+    playback_players = players;
+
+    auto selected = std::find(
+        players.begin(), players.end(), playback_player);
+
+    // Preserve the current selection whenever possible.
+    if (selected == players.end())
+    {
+        selected = std::find(
+            players.begin(), players.end(), preferred);
+    }
+
+    // Fall back to the first available player.
+    if (selected == players.end())
+    {
+        selected = players.begin();
+    }
+
+    guint index = GTK_INVALID_LIST_POSITION;
+
+    if (selected != players.end())
+    {
+        index = static_cast<guint>(
+            selected - players.begin());
+
+        playback_player = *selected;
+    } else
+    {
+        playback_player.clear();
+    }
+
+    std::vector<Glib::ustring> labels;
+
+    for (const auto& player : players)
+    {
+        labels.emplace_back(player);
+    }
+
+    updating_playback_selector = true;
+
+    playback_selector.set_model(
+        Gtk::StringList::create(labels));
+
+    playback_selector.set_selected(index);
+    playback_selector.set_visible(players.size() > 1);
+    playback_selector.set_sensitive(players.size() > 1);
+
+    updating_playback_selector = false;
+
+    follow_playback_status();
+}
+
+void WayfireVolume::follow_playback_status()
+{
+    const auto status = mpris_backend ?
+        mpris_backend->get_player_status(playback_player) : std::string();
+    const bool available = (status == "Playing") ||
+        (status == "Paused") || (status == "Stopped");
+    const bool playing = status == "Playing";
+
+    if (play_pause_button)
+    {
+        play_pause_button->set_icon_name(playing ?
+            "media-playback-pause-symbolic" :
+            "media-playback-start-symbolic");
+        play_pause_button->set_tooltip_text(playing ? "Pause" : "Play");
+        play_pause_button->set_sensitive(available);
+    }
+
+    media_controls.set_sensitive(available);
+}
+
+void WayfireVolume::stop_playback_monitor()
+{
+    playback_changed.disconnect();
+    mpris_backend.reset();
+    playback_player.clear();
+    set_playback_players({}, {});
+}
+
+void WayfireVolume::setup_media_controls()
+{
+    playback_selector.add_css_class("volume-player-selector");
+    playback_selector.set_margin(6);
+    playback_selector.set_hexpand(true);
+    playback_selector.set_visible(false);
+
+    signals.push_back(
+        playback_selector.property_selected().signal_changed().connect(
+            [this] ()
+    {
+        if (updating_playback_selector)
+        {
+            return;
+        }
+
+        auto selected = playback_selector.get_selected();
+
+        if (selected >= playback_players.size())
+        {
+            return;
+        }
+
+        const auto player = playback_players[selected];
+
+        if (player == playback_player)
+        {
+            return;
+        }
+
+        playback_player = player;
+        if (mpris_backend)
+        {
+            mpris_backend->prefer_player(player);
+        }
+
+        follow_playback_status();
+    }));
+
+    media_controls.add_css_class("volume-media-controls");
+    media_controls.set_margin_top(6);
+    media_controls.set_margin_bottom(6);
+    media_controls.set_halign(Gtk::Align::FILL);
+
+    auto layout = Gtk::make_managed<Gtk::CenterBox>();
+    layout->set_hexpand(true);
+    media_controls.append(*layout);
+
+    auto playback_buttons = Gtk::make_managed<Gtk::Box>(
+        Gtk::Orientation::HORIZONTAL);
+    layout->set_center_widget(*playback_buttons);
+
+    auto add_control = [this] (const char *icon, const char *label,
+                               const char *method, std::int64_t offset = 0)
+    {
+        auto control = Gtk::make_managed<Gtk::Button>();
+        control->set_icon_name(icon);
+        control->set_tooltip_text(label);
+        control->add_css_class("volume-media-control");
+        control->signal_clicked().connect([this, method, offset] ()
+        {
+            if (mpris_backend && !playback_player.empty())
+            {
+                mpris_backend->control_player(playback_player, method, offset);
+            }
+        });
+        return control;
+    };
+
+    layout->set_start_widget(
+        *add_control("media-playback-stop-symbolic", "Stop", "Stop"));
+
+    playback_buttons->append(
+        *add_control("media-skip-backward-symbolic", "Previous", "Previous"));
+
+    playback_buttons->append(
+        *add_control("media-seek-backward-symbolic", "Seek backward 10 seconds",
+            "Seek", -10000000));
+
+    play_pause_button = add_control(
+        "media-playback-start-symbolic", "Play", "PlayPause");
+
+    playback_buttons->append(*play_pause_button);
+    play_pause_button->set_sensitive(false);
+
+    playback_buttons->append(
+        *add_control("media-seek-forward-symbolic", "Seek forward 10 seconds",
+            "Seek", 10000000));
+
+    playback_buttons->append(
+        *add_control("media-skip-forward-symbolic", "Next", "Next"));
+
+    mute_button.add_css_class("volume-mute-control");
+    mute_button.add_css_class("flat");
+    update_mute_button();
+    mute_button.signal_clicked().connect([this] ()
+    {
+        toggle_mute();
+    });
 }
 
 void WayfireVolume::init(Gtk::Box *container)
@@ -201,9 +455,7 @@ void WayfireVolume::init(Gtk::Box *container)
     signals.push_back(long_press->signal_pressed().connect(
         [=] (double x, double y)
     {
-        bool muted = !(gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream));
-        gvc_mixer_stream_change_is_muted(gvc_stream, muted);
-        gvc_mixer_stream_push_volume(gvc_stream);
+        toggle_mute();
         long_press->set_state(Gtk::EventSequenceState::CLAIMED);
         middle_click_gesture->set_state(Gtk::EventSequenceState::DENIED);
     }));
@@ -213,13 +465,12 @@ void WayfireVolume::init(Gtk::Box *container)
     }));
     signals.push_back(middle_click_gesture->signal_released().connect([=] (int count, double x, double y)
     {
-        bool muted = !(gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream));
-        gvc_mixer_stream_change_is_muted(gvc_stream, muted);
-        gvc_mixer_stream_push_volume(gvc_stream);
+        toggle_mute();
     }));
 
     volume_scale.set_draw_value(false);
-    volume_scale.set_size_request(300, 0);
+    volume_controls.set_size_request(300, 0);
+    volume_scale.set_hexpand(true);
     volume_scale.set_user_changed_callback([=] () { on_volume_value_changed(); });
     volume_scale.add_controller(scroll_gesture2);
     button->add_controller(scroll_gesture);
@@ -231,13 +482,43 @@ void WayfireVolume::init(Gtk::Box *container)
     /* Setup layout */
     container->append(*button);
     button->set_child(main_image);
-    button->set_popup_child(volume_scale);
+    setup_media_controls();
+    volume_controls.append(mute_button);
+    volume_controls.append(volume_scale);
+
+    popup_content.append(volume_controls);
+    popup_content.append(playback_selector);
+    popup_content.append(media_controls);
+
+    playback_selector.set_visible(false);
+    media_controls.set_visible(false);
+
+    button->set_popup_child(popup_content);
+
+    signals.push_back(button->signal_popup().connect([this] ()
+    {
+        if (button->is_manual_popup())
+        {
+            start_playback_monitor();
+        } else
+        {
+            stop_playback_monitor();
+        }
+    }));
+
+    signals.push_back(button->signal_popdown().connect([this] ()
+    {
+        stop_playback_monitor();
+        media_controls.set_visible(false);
+    }));
     /* Override scroll bar as it isn't needed here */
     button->get_scroll().set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::NEVER);
 }
 
 WayfireVolume::~WayfireVolume()
 {
+    stop_playback_monitor();
+
     disconnect_gvc_stream_signals();
 
     if (notify_default_sink_changed)
