@@ -1,6 +1,10 @@
 #include <gtkmm.h>
 #include <glibmm.h>
 #include <glibmm/spawn.h>
+#include <sstream>
+#include <glibmm/shell.h>
+#include <algorithm>
+#include <gtkmm/stringlist.h>
 
 #include "volume.hpp"
 #include "icon-select.hpp"
@@ -8,8 +12,19 @@
 
 #define ICON(volume) icon_from_range(volume_icons, volume)
 
+void WayfireVolume::update_mute_button()
+{
+    const bool muted = gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream);
+    mute_button.set_sensitive(gvc_stream != nullptr);
+    mute_button.set_icon_name(muted ?
+        "audio-volume-muted-symbolic" : "audio-volume-high-symbolic");
+    mute_button.set_tooltip_text(muted ? "Unmute" : "Mute");
+}
+
 void WayfireVolume::update_icon()
 {
+    update_mute_button();
+
     if (gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream))
     {
         main_image.set_from_icon_name(ICON(0)); // mute
@@ -82,6 +97,7 @@ void WayfireVolume::on_default_sink_changed()
     gvc_stream = gvc_mixer_control_get_default_sink(gvc_control);
     if (!gvc_stream)
     {
+        update_mute_button();
         printf("GVC: Failed to get default sink\n");
         return;
     }
@@ -114,6 +130,445 @@ void WayfireVolume::on_volume_value_changed()
 {
     /* User manually changed volume */
     set_volume(volume_scale.get_target_value());
+}
+
+void WayfireVolume::toggle_mute()
+{
+    if (!gvc_stream)
+    {
+        return;
+    }
+
+    bool muted = !gvc_mixer_stream_get_is_muted(gvc_stream);
+    gvc_mixer_stream_change_is_muted(gvc_stream, muted);
+    gvc_mixer_stream_push_volume(gvc_stream);
+}
+
+void WayfireVolume::start_playback_monitor()
+{
+    if (!playback_bus)
+    {
+        GError *error = nullptr;
+        playback_bus = g_bus_get_sync(
+            G_BUS_TYPE_SESSION, nullptr, &error);
+
+        if (playback_bus)
+        {
+            playback_subscription =
+                g_dbus_connection_signal_subscribe(
+                    playback_bus,
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.DBus",
+                    "NameOwnerChanged",
+                    "/org/freedesktop/DBus",
+                    "org.mpris.MediaPlayer2",
+                    G_DBUS_SIGNAL_FLAGS_MATCH_ARG0_NAMESPACE,
+                    [] (GDBusConnection*, const gchar*,
+                        const gchar*, const gchar*,
+                        const gchar*, GVariant*, gpointer data)
+            {
+                auto self = static_cast<WayfireVolume*>(data);
+                self->refresh_playback_players();
+            }, this, nullptr);
+        } else if (error)
+        {
+            g_warning("Media player discovery failed: %s",
+                error->message);
+            g_clear_error(&error);
+        }
+    }
+
+    refresh_playback_players();
+}
+
+void WayfireVolume::refresh_playback_players()
+{
+    clear_playback_monitor();
+    playback_selector.set_sensitive(false);
+
+    GError *error = nullptr;
+
+    playback_monitor = g_subprocess_new(
+        static_cast<GSubprocessFlags>(
+            G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_SILENCE),
+        &error,
+        "playerctl",
+        "--ignore-player=playerctld",
+        "--all-players",
+        "--format", "{{playerInstance}}\t{{status}}",
+        "status", nullptr);
+
+    if (!playback_monitor)
+    {
+        if (error)
+        {
+            g_warning("Player selection failed: %s",
+                error->message);
+            g_clear_error(&error);
+        }
+
+        set_playback_players({}, {});
+        return;
+    }
+
+    playback_cancellable = g_cancellable_new();
+
+    g_object_set_data(G_OBJECT(playback_monitor),
+        "wf-volume-owner", this);
+
+    g_subprocess_communicate_utf8_async(
+        playback_monitor, nullptr, playback_cancellable,
+        [] (GObject *source, GAsyncResult *result, gpointer)
+    {
+        GError *error = nullptr;
+        char *output  = nullptr;
+
+        const bool success =
+            g_subprocess_communicate_utf8_finish(
+                G_SUBPROCESS(source), result,
+                &output, nullptr, &error);
+
+        auto self = static_cast<WayfireVolume*>(
+            g_object_get_data(source, "wf-volume-owner"));
+
+        if (self)
+        {
+            std::vector<std::string> players;
+            std::string preferred;
+
+            if (success && output)
+            {
+                std::istringstream lines(output);
+                std::string line;
+
+                while (std::getline(lines, line))
+                {
+                    auto separator = line.find('\t');
+
+                    if ((separator == std::string::npos) ||
+                        (separator == 0))
+                    {
+                        continue;
+                    }
+
+                    auto player = line.substr(0, separator);
+                    auto status = line.substr(separator + 1);
+
+                    if ((status != "Playing") &&
+                        (status != "Paused") &&
+                        (status != "Stopped"))
+                    {
+                        continue;
+                    }
+
+                    players.push_back(player);
+
+                    if (preferred.empty() &&
+                        (status == "Playing"))
+                    {
+                        preferred = player;
+                    }
+                }
+            }
+
+            g_object_set_data(source,
+                "wf-volume-owner", nullptr);
+
+            g_clear_object(&self->playback_monitor);
+            g_clear_object(&self->playback_cancellable);
+
+            self->set_playback_players(players, preferred);
+        }
+
+        g_free(output);
+        g_clear_error(&error);
+    }, nullptr);
+}
+
+void WayfireVolume::set_playback_players(
+    const std::vector<std::string>& players,
+    const std::string& preferred)
+{
+    playback_players = players;
+
+    auto selected = std::find(
+        players.begin(), players.end(), playback_player);
+
+    // Preserve the current selection whenever possible.
+    if (selected == players.end())
+    {
+        selected = std::find(
+            players.begin(), players.end(), preferred);
+    }
+
+    // Fall back to the first available player.
+    if (selected == players.end())
+    {
+        selected = players.begin();
+    }
+
+    guint index = GTK_INVALID_LIST_POSITION;
+
+    if (selected != players.end())
+    {
+        index = static_cast<guint>(
+            selected - players.begin());
+
+        playback_player = *selected;
+    } else
+    {
+        playback_player.clear();
+    }
+
+    std::vector<Glib::ustring> labels;
+
+    for (const auto& player : players)
+    {
+        labels.emplace_back(player);
+    }
+
+    updating_playback_selector = true;
+
+    playback_selector.set_model(
+        Gtk::StringList::create(labels));
+
+    playback_selector.set_selected(index);
+    playback_selector.set_visible(players.size() > 1);
+    playback_selector.set_sensitive(players.size() > 1);
+
+    updating_playback_selector = false;
+
+    if (!playback_player.empty())
+    {
+        follow_playback_status();
+    }
+}
+
+void WayfireVolume::follow_playback_status()
+{
+    GError *error = nullptr;
+
+    playback_monitor = g_subprocess_new(
+        static_cast<GSubprocessFlags>(
+            G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_SILENCE),
+        &error,
+        "playerctl",
+        "--player", playback_player.c_str(),
+        "--follow", "status", nullptr);
+
+    if (!playback_monitor)
+    {
+        if (error)
+        {
+            g_warning("Playback monitor failed: %s",
+                error->message);
+            g_clear_error(&error);
+        }
+
+        clear_playback_monitor();
+        return;
+    }
+
+    playback_cancellable = g_cancellable_new();
+
+    playback_stream = g_data_input_stream_new(
+        g_subprocess_get_stdout_pipe(playback_monitor));
+
+    g_object_set_data(G_OBJECT(playback_stream),
+        "wf-volume-owner", this);
+
+    read_playback_status();
+}
+
+void WayfireVolume::read_playback_status()
+{
+    g_data_input_stream_read_line_async(
+        playback_stream,
+        G_PRIORITY_DEFAULT,
+        playback_cancellable,
+        [] (GObject *source, GAsyncResult *result, gpointer)
+    {
+        GError *error = nullptr;
+
+        auto status =
+            g_data_input_stream_read_line_finish_utf8(
+                G_DATA_INPUT_STREAM(source),
+                result, nullptr, &error);
+
+        auto self = static_cast<WayfireVolume*>(
+            g_object_get_data(source, "wf-volume-owner"));
+
+        if (self && status)
+        {
+            const bool playing =
+                g_strcmp0(status, "Playing") == 0;
+
+            self->play_pause_button->set_icon_name(playing ?
+                "media-playback-pause-symbolic" :
+                "media-playback-start-symbolic");
+
+            self->play_pause_button->set_tooltip_text(
+                playing ? "Pause" : "Play");
+
+            self->play_pause_button->set_sensitive(
+                *status != '\0');
+
+            self->media_controls.set_sensitive(
+                *status != '\0');
+
+            self->read_playback_status();
+        } else if (self)
+        {
+            self->clear_playback_monitor();
+        }
+
+        g_free(status);
+        g_clear_error(&error);
+    }, nullptr);
+}
+
+void WayfireVolume::clear_playback_monitor()
+{
+    if (playback_stream)
+    {
+        g_object_set_data(G_OBJECT(playback_stream),
+            "wf-volume-owner", nullptr);
+    }
+
+    if (playback_monitor)
+    {
+        g_object_set_data(G_OBJECT(playback_monitor),
+            "wf-volume-owner", nullptr);
+    }
+
+    if (playback_cancellable)
+    {
+        g_cancellable_cancel(playback_cancellable);
+    }
+
+    if (playback_monitor)
+    {
+        g_subprocess_force_exit(playback_monitor);
+    }
+
+    g_clear_object(&playback_stream);
+    g_clear_object(&playback_cancellable);
+    g_clear_object(&playback_monitor);
+
+    media_controls.set_sensitive(false);
+
+    if (play_pause_button)
+    {
+        play_pause_button->set_sensitive(false);
+    }
+}
+
+void WayfireVolume::stop_playback_monitor()
+{
+    if (playback_bus && playback_subscription)
+    {
+        g_dbus_connection_signal_unsubscribe(
+            playback_bus, playback_subscription);
+
+        playback_subscription = 0;
+    }
+
+    g_clear_object(&playback_bus);
+
+    clear_playback_monitor();
+
+    playback_player.clear();
+    set_playback_players({}, {});
+}
+
+void WayfireVolume::setup_media_controls()
+{
+    playback_selector.add_css_class("volume-player-selector");
+    playback_selector.set_margin(6);
+    playback_selector.set_hexpand(true);
+    playback_selector.set_visible(false);
+
+    signals.push_back(
+        playback_selector.property_selected().signal_changed().connect(
+            [this] ()
+    {
+        if (updating_playback_selector)
+        {
+            return;
+        }
+
+        auto selected = playback_selector.get_selected();
+
+        if (selected >= playback_players.size())
+        {
+            return;
+        }
+
+        const auto player = playback_players[selected];
+
+        if (player == playback_player)
+        {
+            return;
+        }
+
+        clear_playback_monitor();
+
+        playback_player = player;
+        follow_playback_status();
+    }));
+
+    media_controls.add_css_class("volume-media-controls");
+    media_controls.set_margin(6);
+    media_controls.set_halign(Gtk::Align::CENTER);
+
+    auto add_control = [this] (const char *icon, const char *label, const char *action)
+    {
+        auto control = Gtk::make_managed<Gtk::Button>();
+        control->set_icon_name(icon);
+        control->set_tooltip_text(label);
+        control->add_css_class("volume-media-control");
+        auto command = std::string(action);
+        control->signal_clicked().connect([this, command] ()
+        {
+            if (playback_player.empty())
+            {
+                return;
+            }
+
+            try {
+                Glib::spawn_command_line_async(
+                    "playerctl --player " +
+                    Glib::shell_quote(playback_player) +
+                    " " + command);
+            } catch (const Glib::Error& error)
+            {
+                g_warning("Media control command failed: %s", error.what());
+            }
+        });
+        media_controls.append(*control);
+        return control;
+    };
+
+    add_control("media-skip-backward-symbolic", "Previous", "previous");
+    add_control("media-seek-backward-symbolic", "Seek backward 10 seconds", "position 10-");
+
+    play_pause_button = add_control(
+        "media-playback-start-symbolic", "Play", "play-pause");
+
+    play_pause_button->set_sensitive(false);
+
+    add_control("media-seek-forward-symbolic", "Seek forward 10 seconds", "position 10+");
+    add_control("media-skip-forward-symbolic", "Next", "next");
+
+    mute_button.add_css_class("volume-mute-control");
+    mute_button.add_css_class("flat");
+    update_mute_button();
+    mute_button.signal_clicked().connect([this] ()
+    {
+        toggle_mute();
+    });
 }
 
 void WayfireVolume::init(Gtk::Box *container)
@@ -201,9 +656,7 @@ void WayfireVolume::init(Gtk::Box *container)
     signals.push_back(long_press->signal_pressed().connect(
         [=] (double x, double y)
     {
-        bool muted = !(gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream));
-        gvc_mixer_stream_change_is_muted(gvc_stream, muted);
-        gvc_mixer_stream_push_volume(gvc_stream);
+        toggle_mute();
         long_press->set_state(Gtk::EventSequenceState::CLAIMED);
         middle_click_gesture->set_state(Gtk::EventSequenceState::DENIED);
     }));
@@ -213,13 +666,12 @@ void WayfireVolume::init(Gtk::Box *container)
     }));
     signals.push_back(middle_click_gesture->signal_released().connect([=] (int count, double x, double y)
     {
-        bool muted = !(gvc_stream && gvc_mixer_stream_get_is_muted(gvc_stream));
-        gvc_mixer_stream_change_is_muted(gvc_stream, muted);
-        gvc_mixer_stream_push_volume(gvc_stream);
+        toggle_mute();
     }));
 
     volume_scale.set_draw_value(false);
-    volume_scale.set_size_request(300, 0);
+    volume_controls.set_size_request(300, 0);
+    volume_scale.set_hexpand(true);
     volume_scale.set_user_changed_callback([=] () { on_volume_value_changed(); });
     volume_scale.add_controller(scroll_gesture2);
     button->add_controller(scroll_gesture);
@@ -231,13 +683,53 @@ void WayfireVolume::init(Gtk::Box *container)
     /* Setup layout */
     container->append(*button);
     button->set_child(main_image);
-    button->set_popup_child(volume_scale);
+    setup_media_controls();
+    volume_controls.append(mute_button);
+    volume_controls.append(volume_scale);
+
+    popup_content.append(volume_controls);
+    popup_content.append(playback_selector);
+    popup_content.append(media_controls);
+
+    playback_selector.set_visible(false);
+    media_controls.set_visible(false);
+
+    button->set_popup_child(popup_content);
+
+    signals.push_back(button->signal_popup().connect([this] ()
+    {
+        const bool manual = button->is_manual_popup();
+
+        auto playerctl_path = manual ?
+            g_find_program_in_path("playerctl") : nullptr;
+
+        const bool show_media = playerctl_path != nullptr;
+        g_free(playerctl_path);
+
+        media_controls.set_visible(show_media);
+
+        if (show_media)
+        {
+            start_playback_monitor();
+        } else
+        {
+            stop_playback_monitor();
+        }
+    }));
+
+    signals.push_back(button->signal_popdown().connect([this] ()
+    {
+        stop_playback_monitor();
+        media_controls.set_visible(false);
+    }));
     /* Override scroll bar as it isn't needed here */
     button->get_scroll().set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::NEVER);
 }
 
 WayfireVolume::~WayfireVolume()
 {
+    stop_playback_monitor();
+
     disconnect_gvc_stream_signals();
 
     if (notify_default_sink_changed)
