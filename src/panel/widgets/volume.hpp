@@ -8,17 +8,65 @@
 #include <pulse/pulseaudio.h>
 #include <gvc-mixer-control.h>
 #include <wayfire/util/duration.hpp>
+#include <gio/gio.h>
+#include <gtkmm/dropdown.h>
+#include <vector>
+#include <string>
+#include <optional>
 
 class WayfireVolume : public WayfireWidget
 {
     Gtk::Image main_image;
     WayfireAnimatedScale volume_scale;
+    Gtk::Box popup_content{Gtk::Orientation::VERTICAL};
+    Gtk::Box volume_controls{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::Box media_controls{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::Button mute_button;
     std::unique_ptr<WayfireMenuWidget> button;
+    Gtk::Button *play_pause_button    = nullptr;
+    GSubprocess *playback_monitor     = nullptr;
+    GDataInputStream *playback_stream = nullptr;
+    GCancellable *playback_cancellable = nullptr;
 
+    Gtk::Popover volume_tooltip;
+    Gtk::Label volume_tooltip_label;
+    sigc::connection tooltip_delay;
+    sigc::connection tooltip_hide_timeout;
+    sigc::connection feedback_idle;
+    bool tooltip_hovered = false;
+    std::optional<bool> pending_local_mute;
+
+    WfOption<std::string> panel_position{"panel/position"};
+
+    WfOption<std::string> change_feedback{"panel/volume_change_feedback"};
     WfOption<double> timeout{"panel/volume_display_timeout"};
     WfOption<double> scroll_sensitivity{"panel/volume_scroll_sensitivity"};
+    WfOption<std::string> right_click_command{"panel/volume_right_click_command"};
 
     void on_volume_value_changed();
+    void update_mute_button();
+    void toggle_mute();
+    void show_volume_feedback();
+    void setup_media_controls();
+    void start_playback_monitor();
+    void stop_playback_monitor();
+    void read_playback_status();
+    void follow_playback_status();
+    void refresh_playback_players();
+    void clear_playback_monitor();
+
+    void set_playback_players(
+        const std::vector<std::string>& players,
+        const std::string& preferred);
+
+    std::string playback_player;
+    Gtk::DropDown playback_selector;
+    std::vector<std::string> playback_players;
+
+    bool updating_playback_selector = false;
+
+    GDBusConnection *playback_bus = nullptr;
+    guint playback_subscription   = 0;
 
     GvcMixerControl *gvc_control;
     GvcMixerStream *gvc_stream = NULL;
@@ -60,6 +108,9 @@ class WayfireVolume : public WayfireWidget
 
     /** Called when the volume changed from outside of the widget */
     void on_volume_changed_external();
+
+    /** Called when the mute state changes */
+    void on_mute_changed();
 
     /** Called when the default sink changes */
     void on_default_sink_changed();
