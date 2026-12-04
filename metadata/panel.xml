@@ -364,10 +364,22 @@
 				<_long>Command to execute when right-clicking the volume widget</_long>
 				<default/>
 			</option>
-			<option name="volume_popup_on_change" type="bool">
-				<_short>Pop up on change</_short>
-				<_long>Whether to show the volume slider when the volume changes externally</_long>
-				<default>true</default>
+			<option name="volume_change_feedback" type="string">
+				<_short>Volume change feedback</_short>
+				<_long>Feedback displayed when the volume changes through mouse scrolling or external volume controls</_long>
+				<default>slider</default>
+				<desc>
+					<value>slider</value>
+					<_name>Slider</_name>
+				</desc>
+				<desc>
+					<value>tooltip</value>
+					<_name>Tooltip</_name>
+				</desc>
+				<desc>
+					<value>none</value>
+					<_name>None</_name>
+				</desc>
 			</option>
 			<option name="volume_display_timeout" type="double">
 				<_short>Volume Display Timeout</_short>

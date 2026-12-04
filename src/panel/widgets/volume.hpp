@@ -12,6 +12,7 @@
 #include <gtkmm/dropdown.h>
 #include <vector>
 #include <string>
+#include <optional>
 
 class WayfireVolume : public WayfireWidget
 {
@@ -30,10 +31,14 @@ class WayfireVolume : public WayfireWidget
     Gtk::Popover volume_tooltip;
     Gtk::Label volume_tooltip_label;
     sigc::connection tooltip_delay;
+    sigc::connection tooltip_hide_timeout;
+    sigc::connection feedback_idle;
+    bool tooltip_hovered = false;
+    std::optional<bool> pending_local_mute;
 
     WfOption<std::string> panel_position{"panel/position"};
 
-    WfOption<bool> popup_on_change{"panel/volume_popup_on_change"};
+    WfOption<std::string> change_feedback{"panel/volume_change_feedback"};
     WfOption<double> timeout{"panel/volume_display_timeout"};
     WfOption<double> scroll_sensitivity{"panel/volume_scroll_sensitivity"};
     WfOption<std::string> right_click_command{"panel/volume_right_click_command"};
@@ -41,6 +46,7 @@ class WayfireVolume : public WayfireWidget
     void on_volume_value_changed();
     void update_mute_button();
     void toggle_mute();
+    void show_volume_feedback();
     void setup_media_controls();
     void start_playback_monitor();
     void stop_playback_monitor();
@@ -102,6 +108,9 @@ class WayfireVolume : public WayfireWidget
 
     /** Called when the volume changed from outside of the widget */
     void on_volume_changed_external();
+
+    /** Called when the mute state changes */
+    void on_mute_changed();
 
     /** Called when the default sink changes */
     void on_default_sink_changed();

@@ -53,36 +53,109 @@ void WayfireVolume::set_volume(pa_volume_t volume, set_volume_flags_t flags)
     update_icon();
 }
 
+void WayfireVolume::show_volume_feedback()
+{
+    feedback_idle.disconnect();
+    tooltip_delay.disconnect();
+    tooltip_hide_timeout.disconnect();
+
+    const auto feedback = change_feedback.value();
+
+    if ((feedback != "slider") && (feedback != "tooltip"))
+    {
+        volume_tooltip.popdown();
+        return;
+    }
+
+    feedback_idle = Glib::signal_idle().connect([this] ()
+    {
+        const int duration  = timeout.value() * 1000;
+        const auto feedback = change_feedback.value();
+
+        if (duration <= 0)
+        {
+            volume_tooltip.popdown();
+            return false;
+        }
+
+        if (feedback == "tooltip")
+        {
+            if (button->is_popup_visible())
+            {
+                return false;
+            }
+
+            if (!volume_tooltip.get_visible())
+            {
+                volume_tooltip.popup();
+            }
+
+            tooltip_hide_timeout = Glib::signal_timeout().connect([this] ()
+            {
+                if (!tooltip_hovered)
+                {
+                    volume_tooltip.popdown();
+                }
+
+                return false;
+            }, duration);
+        } else if (feedback == "slider")
+        {
+            volume_tooltip.popdown();
+            button->popup_timed(duration);
+        }
+
+        return false;
+    });
+}
+
 void WayfireVolume::on_volume_changed_external()
 {
+    if (!gvc_stream)
+    {
+        return;
+    }
+
     auto volume = gvc_mixer_stream_get_volume(gvc_stream);
+
     if (volume != (pa_volume_t)this->volume_scale.get_target_value())
     {
         set_volume(volume, VOLUME_FLAG_SHOW_POPOVER);
-
-        if (popup_on_change.value())
-        {
-            Glib::signal_idle().connect([=] ()
-            {
-                button->popup_timed(timeout * 1000);
-                return G_SOURCE_REMOVE;
-            });
-        }
+        show_volume_feedback();
     }
 }
 
-static void notify_volume(GvcMixerControl *gvc_control,
-    guint id, gpointer user_data)
+void WayfireVolume::on_mute_changed()
 {
-    WayfireVolume *wf_volume = (WayfireVolume*)user_data;
+    if (!gvc_stream)
+    {
+        return;
+    }
+
+    update_icon();
+
+    const bool muted = gvc_mixer_stream_get_is_muted(gvc_stream);
+    const bool local = pending_local_mute &&
+        (*pending_local_mute == muted);
+
+    pending_local_mute.reset();
+
+    if (!local)
+    {
+        show_volume_feedback();
+    }
+}
+
+static void notify_volume(GObject*, GParamSpec*, gpointer user_data)
+{
+    auto wf_volume = static_cast<WayfireVolume*>(user_data);
     wf_volume->on_volume_changed_external();
 }
 
-static void notify_is_muted(GvcMixerControl *gvc_control,
-    guint id, gpointer user_data)
+static void notify_is_muted(GObject*, GParamSpec*, gpointer user_data)
 {
-    WayfireVolume *wf_volume = (WayfireVolume*)user_data;
-    wf_volume->update_icon();
+    auto wf_volume = static_cast<WayfireVolume*>(user_data);
+    wf_volume->on_mute_changed();
 }
 
 void WayfireVolume::disconnect_gvc_stream_signals()
@@ -104,6 +177,8 @@ void WayfireVolume::disconnect_gvc_stream_signals()
 
 void WayfireVolume::on_default_sink_changed()
 {
+    pending_local_mute.reset();
+
     gvc_stream = gvc_mixer_control_get_default_sink(gvc_control);
     if (!gvc_stream)
     {
@@ -150,7 +225,13 @@ void WayfireVolume::toggle_mute()
     }
 
     bool muted = !gvc_mixer_stream_get_is_muted(gvc_stream);
-    gvc_mixer_stream_change_is_muted(gvc_stream, muted);
+    pending_local_mute = muted;
+
+    if (!gvc_mixer_stream_change_is_muted(gvc_stream, muted))
+    {
+        pending_local_mute.reset();
+    }
+
     gvc_mixer_stream_push_volume(gvc_stream);
 }
 
@@ -618,6 +699,7 @@ void WayfireVolume::init(Gtk::Box *container)
 
     signals.push_back(tooltip_motion->signal_enter().connect([this] (double, double)
     {
+        tooltip_hovered = true;
         tooltip_delay.disconnect();
         tooltip_delay = Glib::signal_timeout().connect([this] ()
         {
@@ -632,6 +714,8 @@ void WayfireVolume::init(Gtk::Box *container)
 
     signals.push_back(tooltip_motion->signal_leave().connect([this] ()
     {
+        tooltip_hovered = false;
+        tooltip_hide_timeout.disconnect();
         tooltip_delay.disconnect();
         volume_tooltip.popdown();
     }));
@@ -641,6 +725,7 @@ void WayfireVolume::init(Gtk::Box *container)
     signals.push_back(button->signal_popup().connect([this] ()
     {
         tooltip_delay.disconnect();
+        tooltip_hide_timeout.disconnect();
         volume_tooltip.popdown();
     }));
 
@@ -702,12 +787,7 @@ void WayfireVolume::init(Gtk::Box *container)
         set_volume(std::clamp(volume_scale.get_target_value() - change,
             0.0, max_norm));
 
-        tooltip_delay.disconnect();
-
-        if (!button->is_popup_visible() && !volume_tooltip.get_visible())
-        {
-            volume_tooltip.popup();
-        }
+        show_volume_feedback();
 
         return true;
     }, true));
@@ -808,6 +888,9 @@ WayfireVolume::~WayfireVolume()
     stop_playback_monitor();
 
     tooltip_delay.disconnect();
+    tooltip_hide_timeout.disconnect();
+    feedback_idle.disconnect();
+
     volume_tooltip.popdown();
     volume_tooltip.unparent();
 
