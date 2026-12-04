@@ -240,11 +240,11 @@ menu_min_content_height = 500
 
 # Controls the volume of the default audio output.
 
-# Show the volume slider when the volume changes externally,
-# such as when using keyboard volume controls.
-volume_popup_on_change = true
+# Volume feedback for mouse scrolling and external volume changes.
+# Available options: slider, tooltip, none.
+volume_change_feedback = slider
 
-# Number of seconds the automatic volume slider remains visible.
+# Number of seconds automatic volume feedback remains visible.
 volume_display_timeout = 2.5
 # Size of volume widget on panel. If zero use default panel size
 volume_icon_size = 0
