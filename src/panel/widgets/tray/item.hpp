@@ -4,11 +4,17 @@
 #include <gtkmm.h>
 
 #include <wf-option-wrap.hpp>
-#include <libdbusmenu-glib/dbusmenu-glib.h>
+#ifdef HAVE_APPMENU
+    #include <appmenu-glib-translator/importer.h>
+#else
+    #include <libdbusmenu-glib/dbusmenu-glib.h>
+#endif
 #include <sigc++/connection.h>
 #include <string>
 
-#include "dbusmenu.hpp"
+#ifndef HAVE_APPMENU
+    #include "dbusmenu.hpp"
+#endif
 #include "wf-popover.hpp"
 
 class StatusNotifierItem : public WayfireMenuWidget
@@ -21,9 +27,11 @@ class StatusNotifierItem : public WayfireMenuWidget
     Glib::ustring dbus_name, menu_path;
 
     Glib::RefPtr<Gio::DBus::Proxy> item_proxy;
-
+#ifdef HAVE_APPMENU
+    std::shared_ptr<DBusMenuImporter> importer;
+#else
     std::shared_ptr<DbusMenuModel> menu;
-
+#endif
     bool has_menu = false;
 
     Gtk::Image icon;
@@ -52,11 +60,13 @@ class StatusNotifierItem : public WayfireMenuWidget
     void setup_tooltip();
 
     void fetch_property(const Glib::ustring & property_name, const sigc::slot<void()> & callback = {});
-
+#ifdef HAVE_APPMENU
+    void menu_helper();
+#else
     std::string dbus_name_as_prefix();
+#endif
 
   public:
-    void menu_update(DbusmenuClient *client);
     explicit StatusNotifierItem(const Glib::ustring & service);
     std::string get_unique_name();
 };

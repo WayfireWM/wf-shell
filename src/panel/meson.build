@@ -24,7 +24,6 @@ widget_sources = [
   'widgets/tray/tray.cpp',
   'widgets/tray/item.cpp',
   'widgets/tray/host.cpp',
-  'widgets/tray/dbusmenu.cpp',
   'widgets/workspace-switcher.cpp',
   'widgets/brightness/brightness.cpp',
   'widgets/brightness/sysfs.cpp',
@@ -37,7 +36,6 @@ deps = [
   libutil,
   wf_protos,
   wfconfig,
-  dbusmenu_gtk,
   xkbregistry,
   json,
 ]
@@ -46,6 +44,8 @@ if vala_panel_appmenu_glib.found()
   widget_sources +=   'widgets/appmenu/appmenu.cpp'
   deps += vala_panel_appmenu_glib
 else
+  widget_sources +=   'widgets/tray/dbusmenu.cpp'
+  deps += dbusmenu_gtk
   message(
     'vala-panel-appmenu-glib not found, there would not be global menu',
   )
