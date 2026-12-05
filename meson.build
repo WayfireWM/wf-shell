@@ -30,6 +30,7 @@ pipewire = dependency('libpipewire-0.3', required: get_option('wp-mixer-widget')
 wireplumber = dependency('wireplumber-0.5', required: get_option('wp-mixer-widget'))
 ddcutil = dependency('ddcutil', required: get_option('ddcutil'))
 dbusmenu_gtk = dependency('dbusmenu-glib-0.4')
+vala_panel_appmenu_glib = dependency('vala-panel-appmenu-glib', required: get_option('appmenu'))
 xkbregistry = dependency('xkbregistry')
 json = subproject('wf-json').get_variable('wfjson')
 openssl = dependency('openssl')
@@ -60,6 +61,10 @@ endif
 
 if ddcutil.found()
   add_project_arguments('-DHAVE_DDCUTIL=1', language: 'cpp')
+endif
+
+if vala_panel_appmenu_glib.found()
+  add_project_arguments('-DHAVE_APPMENU=1', language: 'cpp')
 endif
 
 needs_libinotify = ['freebsd', 'dragonfly'].contains(host_machine.system())

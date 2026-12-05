@@ -42,6 +42,15 @@ deps = [
   json,
 ]
 
+if vala_panel_appmenu_glib.found()
+  widget_sources +=   'widgets/appmenu/appmenu.cpp'
+  deps += vala_panel_appmenu_glib
+else
+  message(
+    'vala-panel-appmenu-glib not found, there would not be global menu',
+  )
+endif
+
 if ddcutil.found()
   widget_sources += 'widgets/brightness/ddcutil.cpp'
   deps += ddcutil
