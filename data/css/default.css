@@ -151,6 +151,10 @@ text-shadow: 1px  1px 0 var(--bcol),
     background-color: #8882;
 }
 
+.wf-panel .appmenu-bold .appmenu-application-name {
+    font-weight: bolder;
+}
+
 .excellent>label {
     color: #00ff00;
 }

@@ -34,6 +34,9 @@
 #ifdef HAVE_WIREPLUMBER
     #include "widgets/mixer/mixer.hpp"
 #endif
+#ifdef HAVE_APPMENU
+    #include "widgets/appmenu/appmenu.hpp"
+#endif
 #include "widgets/brightness/brightness.hpp"
 #include "widgets/window-list/window-list.hpp"
 #include "widgets/notifications/notification-center.hpp"
@@ -248,6 +251,16 @@ class WayfirePanel::impl
             return Widget(new WayfireMixer());
 #else
             std::cerr << "Built without wireplumber support, mixer widget "
+                         " is not available." << std::endl;
+#endif
+        }
+
+        if (name == "appmenu")
+        {
+#ifdef HAVE_APPMENU
+            return Widget(new WayfireAppmenu());
+#else
+            std::cerr << "Built without vala-panel-appmenu support, global menu widget "
                          " is not available." << std::endl;
 #endif
         }

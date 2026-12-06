@@ -32,7 +32,7 @@ A full tree of the css classes is available [here](https://github.com/WayfireWM/
 
 ### Building
 
-wf-shell depends on the wayland and wayfire protocol and libraries, gtkmm4, [wf-config](https://github.com/WayfireWM/wf-config), pam, dbusmenu-gtk, openssl, epoxy, xkbregistry and inotify.
+wf-shell depends on the wayland and wayfire protocol and libraries, gtkmm4, [wf-config](https://github.com/WayfireWM/wf-config), pam, dbusmenu-gtk, appmenu-glib-translator, openssl, epoxy, xkbregistry and inotify.
 
 gtk4-layer-shell and wf-json are built as subprojects if they are not found.
 
@@ -50,6 +50,7 @@ For the following distributions, these are the names of the packages you will ne
 | Void | `git gcc pkgconf meson ninja wayfire-devel gtkmm4-devel gobject-introspection libgirepository-devel vala libdbusmenu-glib-devel openssl-devel pam-devel libepoxy-devel yyjson libxkbregistry pipewire-devel wireplumber-devel libgbm-devel libdrm-devel ddcutil ddcutil-devel` |
 | Alpine | `git g++ binutils pkgconf meson ninja musl-dev gtkmm4-dev vala gobject-introspection-dev ddcutil pulseaudio-dev pipewire-dev wireplumber-dev libdbusmenu-glib-dev alsa-lib-dev yyjson-dev linux-pam-dev util-linux-login openssl-dev wayland-protocols wayfire-dev gtk4-layer-shell-dev` |
 
+Translator is not yet available in Ubuntu and Alpine.
 To build and install, like any meson project:
 ```
 git clone https://github.com/WayfireWM/wf-shell && cd wf-shell

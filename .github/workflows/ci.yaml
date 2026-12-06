@@ -55,6 +55,13 @@ jobs:
           repository: WayfireWM/wf-shell
           path: wf-shell
 
+      - name: Build vala-panel-appmenu-and translator
+        shell: sh
+        run: |
+          git clone https://gitlab.com/vala-panel-project/vala-panel-appmenu.git
+          meson setup translator --prefix=/usr vala-panel-appmenu/subprojects/appmenu-glib-translator && meson install -C translator && rm -rf translator
+          meson setup library --prefix=/usr -Dauto_features=disabled vala-panel-appmenu && meson install -C library && rm -rf library
+
       - name: Build
         env:
           CC: ${{ matrix.compiler.cc }}

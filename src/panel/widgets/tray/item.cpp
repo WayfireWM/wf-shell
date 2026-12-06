@@ -57,7 +57,9 @@ StatusNotifierItem::StatusNotifierItem(const Glib::ustring & service) :
         "tray_button")
 {
     set_child(icon);
+#ifndef HAVE_APPMENU
     menu = std::make_shared<DbusMenuModel>();
+#endif
 
     const auto & [name, path] = name_and_obj_path(service);
     dbus_name = name;
@@ -236,6 +238,22 @@ void StatusNotifierItem::update_icon()
     }
 }
 
+#ifdef HAVE_APPMENU
+void StatusNotifierItem::menu_helper()
+{
+    GMenuModel *raw_model     = nullptr;
+    GActionGroup *raw_actions = nullptr;
+    g_object_get(importer.get(), "model", &raw_model, "action-group", &raw_actions, nullptr);
+    auto menu_model   = Glib::wrap(raw_model, false);
+    auto action_group = Glib::wrap(raw_actions, false);
+    /* appmenu-glib-translator always uses dbusmenu as this prefix, but actions is always unique - derived
+     * from pointer address */
+    insert_action_group("dbusmenu", action_group);
+    set_menu_model(menu_model);
+}
+
+#endif
+
 void StatusNotifierItem::init_menu()
 {
     menu_path = get_item_property<Glib::DBusObjectPathString>("Menu");
@@ -245,6 +263,18 @@ void StatusNotifierItem::init_menu()
         return;
     }
 
+#if HAVE_APPMENU
+    importer.reset(dbus_menu_importer_new(dbus_name.c_str(), menu_path.c_str()), g_object_unref);
+    g_signal_connect_object(importer.get(), "notify",
+        G_CALLBACK(+[] (GObject * sender, GParamSpec * pspec, gpointer user_data)
+    {
+        if (auto *self = dynamic_cast<StatusNotifierItem*>(Glib::wrap(GTK_WIDGET(user_data))))
+        {
+            self->menu_helper();
+        }
+    }), this->gobj(), G_CONNECT_DEFAULT);
+    menu_helper();
+#else
     auto action_prefix = dbus_name_as_prefix();
 
     menu->connect(dbus_name, menu_path, action_prefix);
@@ -254,6 +284,7 @@ void StatusNotifierItem::init_menu()
         insert_action_group(action_prefix, action_group);
         set_menu_model(menu->get_menu());
     }));
+#endif
     has_menu = true;
 }
 
@@ -313,6 +344,7 @@ std::string StatusNotifierItem::get_unique_name()
 /*
  * Turn DBUS names into a partial action name, to correctly namespace different tray items
  */
+#ifndef HAVE_APPMENU
 std::string StatusNotifierItem::dbus_name_as_prefix()
 {
     assert(!dbus_name.empty() &&
@@ -365,3 +397,5 @@ std::string StatusNotifierItem::dbus_name_as_prefix()
 
     return prefix;
 }
+
+#endif
