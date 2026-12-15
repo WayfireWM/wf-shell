@@ -9,6 +9,7 @@ widget_sources = [
   'widgets/clock.cpp',
   'widgets/command-output.cpp',
   'widgets/language.cpp',
+  'widgets/mpris.cpp',
   'widgets/launchers.cpp',
   'widgets/network.cpp',
   'widgets/spacing.cpp',

@@ -238,16 +238,23 @@ menu_min_content_height = 500
 
 ### VOLUME ###
 
-# It shows a simple slider to control the volume of the default output using PulseAudio
-# Number of seconds volume popover will display (when volume is changed)
-# after scrolling on the volume icon
-volume_display_timeout = 2.5
+# Controls the volume of the default audio output.
 
+# Volume feedback for mouse scrolling and external volume changes.
+# Available options: slider, tooltip, none.
+volume_change_feedback = slider
+
+# Number of seconds automatic volume feedback remains visible.
+volume_display_timeout = 2.5
 # Size of volume widget on panel. If zero use default panel size
 volume_icon_size = 0
 
 # Multiplier for volume scroll wheel or swipes. The higher this is the more the volume changes from swipes/scrolls
 volume_scroll_sensitivity = 0.05
+
+# Command to execute when right-clicking the volume widget.
+# Leave empty to disable. Example: pavucontrol
+volume_right_click_command =
 
 
 ### MIXER ###

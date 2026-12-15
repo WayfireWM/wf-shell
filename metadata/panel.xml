@@ -359,6 +359,28 @@
 		</group>
 		<group>
 			<_short>Volume</_short>
+			<option name="volume_right_click_command" type="string">
+				<_short>Right click command</_short>
+				<_long>Command to execute when right-clicking the volume widget</_long>
+				<default/>
+			</option>
+			<option name="volume_change_feedback" type="string">
+				<_short>Volume change feedback</_short>
+				<_long>Feedback displayed when the volume changes through mouse scrolling or external volume controls</_long>
+				<default>slider</default>
+				<desc>
+					<value>slider</value>
+					<_name>Slider</_name>
+				</desc>
+				<desc>
+					<value>tooltip</value>
+					<_name>Tooltip</_name>
+				</desc>
+				<desc>
+					<value>none</value>
+					<_name>None</_name>
+				</desc>
+			</option>
 			<option name="volume_display_timeout" type="double">
 				<_short>Volume Display Timeout</_short>
 				<default>2.5</default>
