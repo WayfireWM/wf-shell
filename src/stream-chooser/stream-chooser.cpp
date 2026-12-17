@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <iostream>
 #include <fcntl.h>
 #include <xf86drm.h>
@@ -15,6 +16,31 @@
 #include "outputwidget.hpp"
 #include "toplevelwidget.hpp"
 #include "version.h"
+
+// Internal flags for the allowed source types.
+enum : unsigned int
+{
+    SOURCE_MONITOR = 1,
+    SOURCE_WINDOW  = 2,
+};
+
+static unsigned int get_source_types()
+{
+    const auto types = Glib::getenv("XDPW_SOURCE_TYPES");
+    if (types == "monitor")
+    {
+        return SOURCE_MONITOR;
+    } else if (types == "window")
+    {
+        return SOURCE_WINDOW;
+    } else if (types.empty() || (types == "monitor,window") || (types == "window,monitor"))
+    {
+        return SOURCE_MONITOR | SOURCE_WINDOW;
+    }
+
+    std::cerr << "Invalid XDPW_SOURCE_TYPES: " << types << std::endl;
+    exit(EXIT_FAILURE);
+}
 
 /* Static callbacks for toplevel list object */
 static void handle_toplevel(void *data,
@@ -115,7 +141,9 @@ static const struct zwp_linux_dmabuf_feedback_v1_listener dmabuf_feedback_listen
 static void registry_add_object(void *data, wl_registry *registry, uint32_t name,
     const char *interface, uint32_t version)
 {
-    if (strcmp(interface, ext_foreign_toplevel_list_v1_interface.name) == 0)
+    const auto source_types = get_source_types();
+    if ((source_types & SOURCE_WINDOW) &&
+        (strcmp(interface, ext_foreign_toplevel_list_v1_interface.name) == 0))
     {
         auto list = (ext_foreign_toplevel_list_v1*)
             wl_registry_bind(registry, name,
@@ -131,14 +159,16 @@ static void registry_add_object(void *data, wl_registry *registry, uint32_t name
             &ext_image_copy_capture_manager_v1_interface, version);
         WayfireStreamChooserApp::getInstance().has_image_copy_capture = true;
         WayfireStreamChooserApp::getInstance().set_copy_capture_manager(manager);
-    } else if (strcmp(interface, ext_foreign_toplevel_image_capture_source_manager_v1_interface.name) == 0)
+    } else if ((source_types & SOURCE_WINDOW) &&
+               (strcmp(interface, ext_foreign_toplevel_image_capture_source_manager_v1_interface.name) == 0))
     {
         auto toplevel_capture_manager =
             (ext_foreign_toplevel_image_capture_source_manager_v1*)wl_registry_bind(registry, name,
                 &ext_foreign_toplevel_image_capture_source_manager_v1_interface, version);
         WayfireStreamChooserApp::getInstance().has_image_capture_source = true;
         WayfireStreamChooserApp::getInstance().set_toplevel_capture_manager(toplevel_capture_manager);
-    } else if (strcmp(interface, ext_output_image_capture_source_manager_v1_interface.name) == 0)
+    } else if ((source_types & SOURCE_MONITOR) &&
+               (strcmp(interface, ext_output_image_capture_source_manager_v1_interface.name) == 0))
     {
         auto output_capture_manager =
             (ext_output_image_capture_source_manager_v1*)wl_registry_bind(registry, name,
@@ -177,7 +207,8 @@ WayfireStreamChooserApp::WayfireStreamChooserApp() : Gtk::Application("org.wayfi
 
 void WayfireStreamChooserApp::activate()
 {
-    auto typing_gesture = Gtk::EventControllerKey::create();
+    const auto source_types = get_source_types();
+    auto typing_gesture     = Gtk::EventControllerKey::create();
     typing_gesture->signal_key_pressed().connect([=] (guint keyval, guint keycode,
                                                       Gdk::ModifierType state)
     {
@@ -230,9 +261,21 @@ void WayfireStreamChooserApp::activate()
     screen_list.set_valign(Gtk::Align::START);
 
     notebook.set_expand(true);
-    notebook.append_page(scroll_window, window_label);
-    notebook.append_page(scroll_screen, screen_label);
-    notebook.get_children()[1]->add_css_class("toplevel-background");
+    if (source_types & SOURCE_WINDOW)
+    {
+        notebook.append_page(scroll_window, window_label);
+    }
+
+    if (source_types & SOURCE_MONITOR)
+    {
+        notebook.append_page(scroll_screen, screen_label);
+    }
+
+    auto notebook_children = notebook.get_children();
+    if (notebook_children.size() > 1)
+    {
+        notebook_children[1]->add_css_class("toplevel-background");
+    }
 
     main.set_orientation(Gtk::Orientation::VERTICAL);
 
@@ -253,7 +296,8 @@ void WayfireStreamChooserApp::activate()
 
     done.signal_clicked().connect([this] ()
     {
-        if (notebook.get_current_page() == 0)
+        auto current_page = notebook.get_nth_page(notebook.get_current_page());
+        if (current_page == &scroll_window)
         {
             auto children = window_list.get_selected_children();
             if (children.size() == 1)
@@ -261,10 +305,7 @@ void WayfireStreamChooserApp::activate()
                 WayfireChooserTopLevel *cast_child = (WayfireChooserTopLevel*)(children[0]->get_child());
                 cast_child->print();
             }
-
-            /* TODO Consider an error to let user know the selection was invalid */
-            exit(0);
-        } else
+        } else if (current_page == &scroll_screen)
         {
             auto children = screen_list.get_selected_children();
             if (children.size() == 1)
@@ -272,10 +313,10 @@ void WayfireStreamChooserApp::activate()
                 WayfireChooserOutput *cast_child = (WayfireChooserOutput*)(children[0]->get_child());
                 cast_child->print();
             }
-
-            /* TODO Consider an error to let user know the selection was invalid */
-            exit(0);
         }
+
+        /* TODO Consider an error to let user know the selection was invalid */
+        exit(0);
     });
 
     cancel.signal_clicked().connect([] ()
@@ -300,42 +341,52 @@ void WayfireStreamChooserApp::activate()
         std::cerr << "Compositor has not advertised ext-image-copy-capture-v1" << std::endl;
     }
 
-    if (!has_foreign_toplevel_list)
+    if ((source_types & SOURCE_WINDOW) && !has_foreign_toplevel_list)
     {
         std::cerr << "Compositor has not advertised ext-foreign-toplevel-list-v1" << std::endl;
     }
 
-    if (!has_image_capture_source)
+    if ((source_types & SOURCE_WINDOW) && !has_image_capture_source)
     {
         std::cerr << "Compositor has not advertised ext-image-capture-source-v1" << std::endl;
     }
 
-    window_label.set_sensitive(false);
-    window_label.set_tooltip_text("This compositor does not currently support sharing individual windows");
-    notebook.set_current_page(1);
-
-    /* Get output list */
-    auto gtkdisplay = Gdk::Display::get_default();
-    auto monitors   = gtkdisplay->get_monitors();
-    monitors->signal_items_changed().connect(
-        [this] (const int pos, const int rem, const int add)
+    if ((source_types & SOURCE_WINDOW) && toplevels.empty())
     {
-        auto display     = Gdk::Display::get_default();
-        auto monitors    = display->get_monitors();
+        window_label.set_sensitive(false);
+        window_label.set_tooltip_text("This compositor does not currently support sharing individual windows");
+    }
+
+    if ((source_types & SOURCE_MONITOR) && toplevels.empty())
+    {
+        notebook.set_current_page(notebook.page_num(scroll_screen));
+    }
+
+    if (source_types & SOURCE_MONITOR)
+    {
+        /* Get output list */
+        auto gtkdisplay = Gdk::Display::get_default();
+        auto monitors   = gtkdisplay->get_monitors();
+        monitors->signal_items_changed().connect(
+            [this] (const int pos, const int rem, const int add)
+        {
+            auto display     = Gdk::Display::get_default();
+            auto monitors    = display->get_monitors();
+            int num_monitors = monitors->get_n_items();
+            for (int i = 0; i < num_monitors; i++)
+            {
+                auto obj = std::dynamic_pointer_cast<Gdk::Monitor>(monitors->get_object(i));
+                add_output(obj);
+            }
+        });
+
+        // Initial monitors
         int num_monitors = monitors->get_n_items();
         for (int i = 0; i < num_monitors; i++)
         {
             auto obj = std::dynamic_pointer_cast<Gdk::Monitor>(monitors->get_object(i));
             add_output(obj);
         }
-    });
-
-    // Initial monitors
-    int num_monitors = monitors->get_n_items();
-    for (int i = 0; i < num_monitors; i++)
-    {
-        auto obj = std::dynamic_pointer_cast<Gdk::Monitor>(monitors->get_object(i));
-        add_output(obj);
     }
 
     auto debug = Glib::getenv("WF_CHOOSER_DEBUG");
@@ -387,7 +438,7 @@ void WayfireStreamChooserApp::add_toplevel(ext_foreign_toplevel_handle_v1 *handl
     if (first_toplevel)
     {
         first_toplevel = false;
-        notebook.set_current_page(0);
+        notebook.set_current_page(notebook.page_num(scroll_window));
     }
 }
 
