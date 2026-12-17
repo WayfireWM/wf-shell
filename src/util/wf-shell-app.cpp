@@ -134,7 +134,7 @@ static void do_reload_css(WayfireShellApp *app)
     app->on_css_reload();
 }
 
-/* Reload file and add next inotify watch */
+/* Reload configuration file */
 static void do_reload_config(WayfireShellApp *app)
 {
     wf::config::load_configuration_options_from_file(
@@ -142,12 +142,39 @@ static void do_reload_config(WayfireShellApp *app)
     app->on_config_reload();
 }
 
-/* Handle inotify event */
-static bool handle_inotify_event(WayfireShellApp *app, Glib::IOCondition cond)
+/* Handle configuration directory events */
+static bool handle_inotify_event(WayfireShellApp *app,
+    const std::string& filename, Glib::IOCondition cond)
 {
-    /* read, but don't use */
-    read(app->inotify_fd, buf, INOT_BUF_SIZE);
-    do_reload_config(app);
+    alignas(inotify_event) char events[INOT_BUF_SIZE];
+    const auto length = read(app->inotify_fd, events, sizeof(events));
+
+    bool reload = false;
+
+    for (ssize_t offset = 0; offset < length;)
+    {
+        const auto *event =
+            reinterpret_cast<const inotify_event*>(events + offset);
+
+        if (event->mask & IN_Q_OVERFLOW)
+        {
+            reload = true;
+        }
+
+        if (event->len &&
+            (event->mask & (IN_CLOSE_WRITE | IN_MOVED_TO)) &&
+            (filename == event->name))
+        {
+            reload = true;
+        }
+
+        offset += sizeof(inotify_event) + event->len;
+    }
+
+    if (reload)
+    {
+        do_reload_config(app);
+    }
 
     return true;
 }
@@ -218,15 +245,45 @@ void WayfireShellApp::on_activate()
     inotify_css_fd = inotify_init();
     do_reload_css(this);
 
-    inotify_add_watch(inotify_fd,
-        get_config_file().c_str(),
-        IN_CLOSE_WRITE);
+    auto config_path = std::filesystem::path(get_config_file());
+
+    // Follow symbolic links to monitor the actual configuration file.
+    std::error_code ec;
+    const auto resolved_path =
+        std::filesystem::canonical(config_path, ec);
+
+    if (!ec)
+    {
+        config_path = resolved_path;
+    }
+
+    auto config_dir = config_path.parent_path();
+    if (config_dir.empty())
+    {
+        config_dir = ".";
+    }
+
+    const auto config_name = config_path.filename().string();
+
+    const int config_watch = inotify_add_watch(inotify_fd,
+        config_dir.c_str(), IN_CLOSE_WRITE | IN_MOVED_TO);
     inotify_add_watch(inotify_css_fd,
         get_css_config_dir().c_str(),
         IN_CREATE | IN_MODIFY | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE);
-    Glib::signal_io().connect(
-        sigc::bind<0>(&handle_inotify_event, this),
-        inotify_fd, Glib::IOCondition::IO_IN | Glib::IOCondition::IO_HUP);
+    if (config_watch >= 0)
+    {
+        Glib::signal_io().connect(
+            [this, config_name] (Glib::IOCondition cond)
+        {
+            return handle_inotify_event(this, config_name, cond);
+        },
+            inotify_fd, Glib::IOCondition::IO_IN | Glib::IOCondition::IO_HUP);
+    } else
+    {
+        std::cerr << "Failed to monitor configuration directory: " <<
+            config_dir << std::endl;
+    }
+
     Glib::signal_io().connect(
         sigc::bind<0>(&handle_css_inotify_event, this),
         inotify_css_fd, Glib::IOCondition::IO_IN | Glib::IOCondition::IO_HUP);
